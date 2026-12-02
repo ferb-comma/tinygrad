@@ -598,7 +598,10 @@ def get_onnx_ops() -> dict[str, types.FunctionType|dict[OpSetId, types.FunctionT
     return functools.reduce(lambda d, dim: d.unsqueeze(dim), sorted(data._resolve_dim(a, extra=len(axes)) for a in axes), data)
 
   def Tile(x:Tensor, repeats:list[int]): return x.repeat(repeats)
-  def Concat(*xs:Tensor, axis:int): return Tensor.cat(*xs, dim=axis)
+  def Concat(*xs:Tensor, axis:int):
+    # realize the inputs of wide concats: fused, every output element loops over every input's reduce
+    if len(xs) >= 4: xs = tuple(x.contiguous() for x in xs)
+    return Tensor.cat(*xs, dim=axis)
   def Slice(data:Tensor, starts:Sequence[int], ends:Sequence[int], axes:Sequence[int]|None=None, steps:list[int]|None=None):
     axes = axes or list(range(data.ndim))
     steps = steps or [1] * data.ndim
