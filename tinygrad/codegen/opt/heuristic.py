@@ -79,9 +79,11 @@ def hand_coded_optimizations(k:Scheduler) -> Scheduler:
 
   # are we grouping? (requires local shape support)
   if resolve(prod(k.full_shape[i] for i in k.upcastable_dims()) <= (240 if k.ren.target.device == "QCOM" else 2048), False):
-    for axis in k.axes_of(AxisType.WEAK, reduce=True)[:3]:
+    # on QCOM, long reduces (256+ steps per thread at 16) go faster split over 32 threads
+    group = 32 if k.ren.target.device == "QCOM" and resolve(prod(k.full_shape[i] for i in k.axes_of(AxisType.WEAK, reduce=True)) >= 4096, False) else 16
+    for sz, axis in itertools.product(dict.fromkeys([group, 16]), k.axes_of(AxisType.WEAK, reduce=True)[:3]):
       try:
-        k.apply_opt(Opt(OptOps.SPLIT, axis, (16, AxisType.LOCAL, True)))
+        k.apply_opt(Opt(OptOps.SPLIT, axis, (sz, AxisType.LOCAL, True)))
         break
       except KernelOptError: pass
 
@@ -157,12 +159,12 @@ def hand_coded_optimizations(k:Scheduler) -> Scheduler:
 
   if k.ren.has_local:
     if k.ren.target.device == "QCOM":
-      # for openpilot: use 32..128 threads per workgroup, at most 8 on the innermost axis
+      # for openpilot: use 32..128 threads per workgroup, at most 16 on the innermost axis
       # apply innermost global axes first so the leading hardware local dims hold the trailing global axes, like gidx
       workgroup = 1
       opts: list[tuple[int, int]] = []
       for axis in [a for a in k.axes_of(AxisType.GLOBAL, AxisType.WEAK, reduce=False) if k.rngs[a].src[0].op is Ops.CONST][-3:][::-1]:
-        if (sz:=max(x for x in range(1, min(int(k.full_shape[axis]), 128 // workgroup if opts else 8) + 1) if int(k.full_shape[axis]) % x == 0)) > 1:
+        if (sz:=max(x for x in range(1, min(int(k.full_shape[axis]), 128 // workgroup if opts else 16) + 1) if int(k.full_shape[axis]) % x == 0)) > 1:
           opts.append((axis, sz))
           workgroup *= sz
       if opts and workgroup < 32:  # fill at least one wave: grow the innermost local as much as possible
